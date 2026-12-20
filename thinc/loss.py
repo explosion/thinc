@@ -85,9 +85,16 @@ class CategoricalCrossentropy(Loss):
         if isinstance(truths, list):
             truths = list(truths)
             if len(truths):
-                if isinstance(truths[0], int):
+                first_non_missing = next(
+                    (value for value in truths if value != missing_value), None
+                )
+                if first_non_missing is None:
+                    missing = list(range(len(truths)))
+                    truths = [0] * len(truths)
+                elif isinstance(first_non_missing, int):
                     for i, value in enumerate(truths):
                         if value == missing_value:
+                            truths[i] = 0
                             missing.append(i)
                 else:
                     if self.names is None:
@@ -116,6 +123,12 @@ class CategoricalCrossentropy(Loss):
             mask = _make_mask(guesses, missing)
         else:
             mask = _make_mask_by_value(truths, guesses, missing_value)
+            if (
+                missing_value is not None
+                and not isinstance(missing_value, str)
+                and truths.ndim == 1
+            ):
+                truths = xp.where(truths == missing_value, 0, truths)
         if truths.ndim != guesses.ndim:
             # transform categorical values to one-hot encoding
             truths = to_categorical(
@@ -134,7 +147,7 @@ class CategoricalCrossentropy(Loss):
         # + mask all other values for that row
         if negatives_mask is not None:
             truths *= negatives_mask
-            truths[truths == -1] = 0
+            truths[negatives_mask == -1] = 0
             negatives_mask[negatives_mask == -1] = 1
             mask *= negatives_mask
         return truths, mask
