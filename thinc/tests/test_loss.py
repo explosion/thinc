@@ -235,6 +235,93 @@ def test_sequence_categorical_missing_negative(guesses, labels, names):
     assert d_scores0[3][2] == pytest.approx(0.0, eps)
 
 
+def test_categorical_crossentropy_negative_with_label_smoothing():
+    loss = CategoricalCrossentropy(
+        normalize=False,
+        names=["A", "B", "C"],
+        neg_prefix="!",
+        missing_value="",
+        label_smoothing=0.1,
+    )
+    d_scores = loss.get_grad(guesses1, ["A", "!A", "", "!C"])
+
+    # [0.1, 0.5, 0.6] should be A -> smoothed target [0.9, 0.05, 0.05]
+    assert d_scores[0][0] == pytest.approx(-0.8, eps)
+    assert d_scores[0][1] == pytest.approx(0.45, eps)
+    assert d_scores[0][2] == pytest.approx(0.55, eps)
+
+    # [0.4, 0.6, 0.3] should NOT be A -> target 0 on A, others masked
+    assert d_scores[1][0] == pytest.approx(0.4, eps)
+    assert d_scores[1][1] == pytest.approx(0.0, eps)
+    assert d_scores[1][2] == pytest.approx(0.0, eps)
+
+    # [1, 1, 1] has missing gold label
+    assert d_scores[2][0] == pytest.approx(0.0, eps)
+    assert d_scores[2][1] == pytest.approx(0.0, eps)
+    assert d_scores[2][2] == pytest.approx(0.0, eps)
+
+    # [0.0, 0.0, 0.0] should NOT be C
+    assert d_scores[3][0] == pytest.approx(0.0, eps)
+    assert d_scores[3][1] == pytest.approx(0.0, eps)
+    assert d_scores[3][2] == pytest.approx(0.0, eps)
+
+    seq_loss = SequenceCategoricalCrossentropy(
+        normalize=False,
+        names=["A", "B", "C"],
+        neg_prefix="!",
+        missing_value="",
+        label_smoothing=0.1,
+    )
+    seq_grads = seq_loss.get_grad([guesses1], [["A", "!A", "", "!C"]])
+    numpy.testing.assert_allclose(seq_grads[0], d_scores, rtol=eps, atol=eps)
+
+
+@pytest.mark.parametrize(
+    "truths, missing_value",
+    [
+        ([2, 1, -100, 2], -100),
+        ([2, 1, 999, 2], 999),
+        (numpy.asarray([2, 1, -100, 2], dtype="i"), -100),
+        (numpy.asarray([2, 1, 999, 2], dtype="i"), 999),
+        ([2, 1, None, 2], None),
+        ([None, 1, 0, 2], None),
+    ],
+)
+def test_categorical_crossentropy_out_of_range_and_none_missing(truths, missing_value):
+    truths_copy = truths.copy() if isinstance(truths, numpy.ndarray) else list(truths)
+    loss = CategoricalCrossentropy(normalize=True, missing_value=missing_value)
+    d_scores = loss.get_grad(guesses1, truths)
+    assert d_scores.shape == guesses1.shape
+
+    # Caller input must not be mutated in place
+    if isinstance(truths, numpy.ndarray):
+        numpy.testing.assert_array_equal(truths, truths_copy)
+    else:
+        assert truths == truths_copy
+
+    if missing_value is None and truths[0] is None:
+        assert numpy.all(d_scores[0] == 0.0)
+        assert d_scores[1][0] == pytest.approx(0.1, eps)
+        assert d_scores[1][1] == pytest.approx(-0.1, eps)
+    else:
+        assert numpy.all(d_scores[2] == 0.0)
+        assert d_scores[1][0] == pytest.approx(0.1, eps)
+        assert d_scores[1][1] == pytest.approx(-0.1, eps)
+        assert d_scores[3][2] == pytest.approx(-0.25, eps)
+
+
+def test_categorical_crossentropy_all_missing_list():
+    loss_int = CategoricalCrossentropy(normalize=True, missing_value=-100)
+    d_scores_int = loss_int.get_grad(guesses1, [-100, -100, -100, -100])
+    numpy.testing.assert_array_equal(d_scores_int, numpy.zeros_like(guesses1))
+
+    loss_str = CategoricalCrossentropy(
+        normalize=True, names=["A", "B", "C"], missing_value=""
+    )
+    d_scores_str = loss_str.get_grad(guesses1, ["", "", "", ""])
+    numpy.testing.assert_array_equal(d_scores_str, numpy.zeros_like(guesses1))
+
+
 def test_L2():
     # L2 loss = 2²+4²=20 (or normalized: 1²+2²=5)
     vec1 = numpy.asarray([[1, 2], [8, 9]])
