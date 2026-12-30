@@ -66,6 +66,23 @@ def forward(model: Model[InT, OutT], X: InT, is_train: bool) -> Tuple[OutT, Call
         return cast(OutT, data_a), backprop
 
 
+def _add_gradients(dX: Any, gradient: Any) -> Any:
+    """Add up the input gradients of two layers."""
+    if isinstance(dX, (list, tuple)):
+        # += would extend the list instead of adding the arrays. Layers that
+        # have no gradient for their input can return an empty list.
+        if not len(dX) or not len(gradient):
+            return dX if len(dX) else gradient
+        return type(dX)([_add_gradients(x, g) for x, g in zip(dX, gradient)])
+    if hasattr(dX, "__add__") or hasattr(dX, "__iadd__"):
+        dX += gradient
+    elif hasattr(dX, "data") and (
+        hasattr(dX.data, "__add__") or hasattr(dX.data, "__iadd__")
+    ):
+        dX.data += gradient.data
+    return dX
+
+
 def _array_forward(
     model: Model[InT, OutT], X, Ys: List, callbacks, is_train: bool
 ) -> Tuple[Array2d, Callable]:
@@ -76,17 +93,9 @@ def _array_forward(
         dY = model.ops.as_contig(d_output[:, : widths[0]])
         dX = callbacks[0](dY)
         start = widths[0]
-        add_gradients = hasattr(dX, "__add__") or hasattr(dX, "__iadd__")
-        add_gradients_data = hasattr(dX, "data") and (
-            hasattr(dX.data, "__add__") or hasattr(dX.data, "__iadd__")
-        )
         for bwd, width in zip(callbacks[1:], widths[1:]):
             dY = model.ops.as_contig(d_output[:, start : start + width])
-            gradient = bwd(dY)
-            if add_gradients:
-                dX += gradient
-            elif add_gradients_data:
-                dX.data += gradient.data
+            dX = _add_gradients(dX, bwd(dY))
             start += width
         return dX
 
@@ -109,7 +118,7 @@ def _ragged_forward(
             dY = Ragged(
                 model.ops.as_contig(d_array[:, start : start + width]), d_output.lengths
             )
-            dX += bwd(dY)
+            dX = _add_gradients(dX, bwd(dY))
             start += width
         return dX
 
@@ -129,7 +138,7 @@ def _list_forward(
         for bwd, width in zip(callbacks[1:], widths[1:]):
             dY = model.ops.as_contig(d_out_array[:, start : start + width])
             dY = model.ops.unflatten(dY, lengths)
-            dX += bwd(dY)
+            dX = _add_gradients(dX, bwd(dY))
             start += width
         return dX
 
