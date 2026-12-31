@@ -10,10 +10,14 @@ from thinc.api import (
     add,
     clone,
     concatenate,
+    list2array,
+    list2ragged,
     map_list,
     noop,
+    with_array,
 )
 from thinc.layers import chain, tuplify
+from thinc.types import Ragged
 
 
 @pytest.fixture(params=[1, 2, 9])
@@ -276,6 +280,56 @@ def test_concatenate():
     assert Y.shape[1] == sum([layer.predict(data).shape[1] for layer in model.layers])
     dX = backprop(Y)
     assert dX.shape == data.shape
+
+
+def _linears_and_expected(nI, X):
+    """Two Linear layers, and the gradient of concatenating them for dY=1."""
+    layers = [Linear(3, nI), Linear(2, nI)]
+    for layer in layers:
+        layer.initialize()
+    dX = sum(layer.get_param("W").sum(axis=0) for layer in layers)
+    return layers, numpy.broadcast_to(dX, X.shape)
+
+
+def test_concatenate_list_gradients():
+    X = numpy.random.uniform(-1, 1, (5, 4)).astype("f")
+    layers, expected = _linears_and_expected(4, X)
+    Xs = [X[:2], X[2:]]
+    model = concatenate(*[map_list(layer) for layer in layers])
+    Ys, backprop = model(Xs, is_train=True)
+    dXs = backprop([numpy.ones_like(Y) for Y in Ys])
+    assert [dX.shape for dX in dXs] == [(2, 4), (3, 4)]
+    assert_allclose(numpy.vstack(dXs), expected, rtol=1e-4, atol=1e-5)
+
+
+def test_concatenate_list_input_gradients():
+    # List input, but the layers have array or Ragged output
+    X = numpy.random.uniform(-1, 1, (5, 4)).astype("f")
+    layers, expected = _linears_and_expected(4, X)
+    Xs = [X[:2], X[2:]]
+
+    model = concatenate(*[chain(list2array(), layer) for layer in layers])
+    Y, backprop = model(Xs, is_train=True)
+    dXs = backprop(numpy.ones_like(Y))
+    assert [dX.shape for dX in dXs] == [(2, 4), (3, 4)]
+    assert_allclose(numpy.vstack(dXs), expected, rtol=1e-4, atol=1e-5)
+
+    model = concatenate(*[chain(list2ragged(), with_array(layer)) for layer in layers])
+    Yr, backprop = model(Xs, is_train=True)
+    dXs = backprop(Ragged(numpy.ones_like(Yr.data), Yr.lengths))
+    assert [dX.shape for dX in dXs] == [(2, 4), (3, 4)]
+    assert_allclose(numpy.vstack(dXs), expected, rtol=1e-4, atol=1e-5)
+
+
+def test_concatenate_ragged_gradients():
+    X = numpy.random.uniform(-1, 1, (5, 4)).astype("f")
+    layers, expected = _linears_and_expected(4, X)
+    Xr = Ragged(X, numpy.array([2, 0, 3], dtype="i"))
+    model = concatenate(*[with_array(layer) for layer in layers])
+    Yr, backprop = model(Xr, is_train=True)
+    dXr = backprop(Ragged(numpy.ones_like(Yr.data), Yr.lengths))
+    assert_allclose(dXr.data, expected, rtol=1e-4, atol=1e-5)
+    assert list(dXr.lengths) == [2, 0, 3]
 
 
 def test_map_list():
